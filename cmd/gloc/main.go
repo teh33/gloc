@@ -11,6 +11,7 @@ import (
 
 	archivepkg "github.com/teh33/gloc/internal/archive"
 	githubpkg "github.com/teh33/gloc/internal/github"
+	"github.com/teh33/gloc/internal/gitrepo"
 	"github.com/teh33/gloc/internal/scc"
 )
 
@@ -39,12 +40,16 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return 2
 	}
 
-	repo, err := parseRepository(options)
+	repository, err := gitrepo.ParseRepository(options.URL)
 	if err != nil {
 		fmt.Fprintf(stderr, "gloc: %v\n", err)
 		return 2
 	}
-	temporary, cleanup, err := download(ctx, repo)
+	if options.Ref != "" {
+		repository.Ref = options.Ref
+	}
+
+	temporary, cleanup, err := fetch(ctx, repository)
 	if err != nil {
 		fmt.Fprintf(stderr, "gloc: %v\n", err)
 		return 1
@@ -60,18 +65,27 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	return exitCode
 }
 
-func parseRepository(options options) (githubpkg.Repository, error) {
-	repo, err := githubpkg.ParseRepository(options.URL)
+func fetch(ctx context.Context, repo gitrepo.Repository) (string, func(), error) {
+	if githubRepo, err := githubpkg.ParseRepository(repo.URL); err == nil {
+		if repo.Ref != "" {
+			githubRepo.Ref = repo.Ref
+		}
+		return downloadGitHub(ctx, githubRepo)
+	}
+
+	temporary, err := os.MkdirTemp("", "gloc-*")
 	if err != nil {
-		return githubpkg.Repository{}, err
+		return "", nil, fmt.Errorf("create temporary directory: %w", err)
 	}
-	if options.Ref != "" {
-		repo.Ref = options.Ref
+	cleanup := func() { os.RemoveAll(temporary) }
+	if err := gitrepo.Clone(ctx, repo, temporary); err != nil {
+		cleanup()
+		return "", nil, err
 	}
-	return repo, nil
+	return temporary, cleanup, nil
 }
 
-func download(ctx context.Context, repo githubpkg.Repository) (string, func(), error) {
+func downloadGitHub(ctx context.Context, repo githubpkg.Repository) (string, func(), error) {
 	temporary, err := os.MkdirTemp("", "gloc-*")
 	if err != nil {
 		return "", nil, fmt.Errorf("create temporary directory: %w", err)
@@ -103,11 +117,18 @@ func downloadAndExtract(
 	}()
 
 	extractErr := archivepkg.ExtractTarGz(reader, destination)
-	reader.CloseWithError(extractErr)
-	if err := <-downloadErr; err != nil {
-		return err
+	if extractErr != nil {
+		reader.CloseWithError(extractErr)
+		<-downloadErr
+		return extractErr
 	}
-	return extractErr
+
+	_, drainErr := io.Copy(io.Discard, reader)
+	reader.CloseWithError(drainErr)
+	if downloadResult := <-downloadErr; downloadResult != nil {
+		return downloadResult
+	}
+	return drainErr
 }
 
 func parseArgs(args []string, output io.Writer) (options, bool, error) {
@@ -126,7 +147,7 @@ func parseArgs(args []string, output io.Writer) (options, bool, error) {
 		}
 	}
 	if result.URL == "" {
-		return options{}, false, fmt.Errorf("GitHub repository URL is required")
+		return options{}, false, fmt.Errorf("repository URL is required")
 	}
 	return result, false, nil
 }
@@ -174,9 +195,9 @@ func firstSet(values ...string) string {
 }
 
 func printUsage(output io.Writer) {
-	fmt.Fprintln(output, `Usage: gloc [--ref REF] GITHUB_URL [-- SCC_OPTIONS...]
+	fmt.Fprintln(output, `Usage: gloc [--ref REF] REPOSITORY_URL [-- SCC_OPTIONS...]
 
-Download a GitHub source snapshot and count it with scc, without a Git clone.
+Fetch a Git repository and count it with scc, without retaining a full clone.
 
 Options:
   --ref REF      Count a branch, tag, or commit (overrides a /tree/ URL)
@@ -188,6 +209,7 @@ Authentication:
 
 Examples:
   gloc https://github.com/BurntSushi/ripgrep
+  gloc https://git.suckless.org/surf
   gloc --ref 14.1.1 github.com/BurntSushi/ripgrep
   gloc github.com/owner/repo -- --format json --no-gen`)
 }

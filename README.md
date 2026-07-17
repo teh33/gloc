@@ -1,10 +1,11 @@
 # gloc
 
-Count lines of code in a GitHub repository without cloning its Git history.
+Count lines of code in a remote Git repository without retaining its Git history.
 
-`gloc` downloads a source snapshot to a temporary directory, runs
+`gloc` fetches a repository into a temporary directory, runs
 [`scc`](https://github.com/boyter/scc), prints its output, and removes the
-snapshot. It supports public and private GitHub repositories.
+source. GitHub repositories use source archives. Other HTTP(S) Git hosts use a
+shallow clone. Private GitHub repositories are supported with a token.
 
 ## Install
 
@@ -31,13 +32,19 @@ brew install scc
 ## Usage
 
 ```text
-Usage: gloc [--ref REF] GITHUB_URL [-- SCC_OPTIONS...]
+Usage: gloc [--ref REF] REPOSITORY_URL [-- SCC_OPTIONS...]
 ```
 
 Count a repository's default branch:
 
 ```sh
 gloc https://github.com/BurntSushi/ripgrep
+```
+
+Count a repository from another HTTP(S) Git host:
+
+```sh
+gloc https://git.suckless.org/surf
 ```
 
 Count a branch, tag, or commit:
@@ -63,9 +70,12 @@ repository read access. `GITHUB_TOKEN` takes precedence when both are set.
 
 ## How it works
 
-`gloc` uses GitHub's repository archive API. This avoids a Git checkout and
-does not download commit history or create a `.git` directory. The source
-snapshot still has to be downloaded locally so `scc` can inspect it.
+`gloc` uses GitHub's repository archive API for GitHub URLs. This avoids a Git
+checkout and does not download commit history or create a `.git` directory.
+Other HTTP(S) repository URLs use `git clone --depth 1`; their `.git` directory
+is removed before `scc` runs, and `git` must be available in `PATH`.
+
+The source still has to be downloaded locally so `scc` can inspect it.
 
 GitHub source snapshots do not expand Git submodules or fetch Git LFS object
 contents. Those files therefore are not included in the count. Symlinks in
